@@ -9,14 +9,18 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import ar.edu.dai.robotmonitor.RobotApp
+import ar.edu.dai.robotmonitor.data.OperationRules
 import ar.edu.dai.robotmonitor.data.OperatorRepository
 import ar.edu.dai.robotmonitor.data.Robot
 import ar.edu.dai.robotmonitor.data.RobotRepository
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -39,10 +43,33 @@ sealed interface FleetStatus {
 /** Filtro de la lista: todos los robots o solo los críticos. */
 enum class RobotFilter { ALL, CRITICAL }
 
+/** Estado de la última solicitud de operación de un robot. */
+sealed interface RequestState {
+    /** Enviada, sin respuesta todavía. Bloquea nuevas solicitudes para ese robot. */
+    data object InProgress : RequestState
+    /** El gateway aceptó la solicitud. NO demuestra que el robot la haya ejecutado. */
+    data class Accepted(val detail: String) : RequestState
+    /** El gateway rechazó explícitamente la solicitud. */
+    data class Rejected(val detail: String) : RequestState
+    /** Falla de comunicación: no se sabe si llegó ni si se aceptó. No se reenvía automáticamente. */
+    data class Unknown(val error: String) : RequestState
+}
+
+/** Un robot tal como lo dibuja la UI, con la validación ya resuelta. */
+data class RobotItem(
+    val robot: Robot,
+    val telemetryAgeSeconds: Long,
+    /** Motivo por el que no se puede solicitar; null si se puede. */
+    val blockReason: String?,
+    val request: RequestState?
+) {
+    val canRequest: Boolean get() = blockReason == null
+}
+
 /** Estado completo que la UI dibuja. La UI no guarda estado de negocio propio. */
 data class RobotUiState(
     val fleetStatus: FleetStatus = FleetStatus.InitialLoading,
-    val visibleRobots: List<Robot> = emptyList(),
+    val visibleRobots: List<RobotItem> = emptyList(),
     val totalRobots: Int = 0,
     val search: String = "",
     val filter: RobotFilter = RobotFilter.ALL,
@@ -51,16 +78,18 @@ data class RobotUiState(
     /** Error de la última consulta cuando hay información guardada que se sigue mostrando. */
     val staleDataError: String? = null,
     val lastSuccessAt: Long? = null,
-    val operationResult: String = "Sin solicitudes",
+    /** Aviso de la última acción descartada por la validación del ViewModel. */
+    val actionMessage: String? = null,
     val operatorLoading: Boolean = false,
     val operatorMessage: String = "Sin consulta"
 )
 
-/** Estado transitorio en memoria (no persistido). */
+/** Estado transitorio en memoria (no persistido; vive mientras viva el ViewModel). */
 private data class ScreenData(
     val refreshing: Boolean = false,
     val refreshError: String? = null,
-    val operationResult: String = "Sin solicitudes",
+    val requests: Map<String, RequestState> = emptyMap(),
+    val actionMessage: String? = null,
     val operatorLoading: Boolean = false,
     val operatorMessage: String = "Sin consulta"
 )
@@ -68,7 +97,8 @@ private data class ScreenData(
 class RobotViewModel(
     private val robotRepository: RobotRepository,
     private val operatorRepository: OperatorRepository,
-    private val savedState: SavedStateHandle
+    private val savedState: SavedStateHandle,
+    private val now: () -> Long = System::currentTimeMillis
 ) : ViewModel() {
 
     private val data = MutableStateFlow(ScreenData())
@@ -76,32 +106,44 @@ class RobotViewModel(
     // SavedStateHandle: el filtro sobrevive a rotación y a la recreación del proceso.
     private val filter = savedState.getStateFlow(KEY_FILTER, RobotFilter.ALL)
 
-    val uiState: StateFlow<RobotUiState> = combine(
-        robotRepository.robots,          // Room: fuente de verdad
-        robotRepository.lastSuccessAt,   // Room: ¿hubo alguna consulta exitosa?
-        data,
-        search,
-        filter
-    ) { robots, lastSync, d, q, f ->
-        // Se recalcula ante cualquier cambio de la flota (Room), la búsqueda o el filtro.
+    /** Última flota conocida (Room), para validar al procesar una acción. */
+    private val fleet: StateFlow<List<Robot>> =
+        robotRepository.robots.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    /** Reloj de 1 s: la antigüedad de la telemetría cambia aunque no lleguen datos nuevos. */
+    private val clock: Flow<Long> = flow {
+        while (true) {
+            emit(now())
+            delay(1_000)
+        }
+    }
+
+    private val sources = combine(fleet, robotRepository.lastSuccessAt, data) { robots, lastSync, d ->
+        Triple(robots, lastSync, d)
+    }
+
+    val uiState: StateFlow<RobotUiState> = combine(sources, search, filter, clock) { src, q, f, t ->
+        // Se recalcula ante cambios de la flota (Room), búsqueda, filtro, solicitudes o el paso del tiempo.
+        val (robots, lastSync, d) = src
         val status = when {
             robots.isNotEmpty() -> FleetStatus.Content
             lastSync != null -> FleetStatus.EmptyConfirmed
             d.refreshError != null && !d.refreshing -> FleetStatus.ErrorNoData(d.refreshError)
             else -> FleetStatus.InitialLoading
         }
-        val hasStoredInfo = lastSync != null
         RobotUiState(
             fleetStatus = status,
-            visibleRobots = robots.filter { it.matches(q) && (f == RobotFilter.ALL || it.isCritical) },
+            visibleRobots = robots
+                .filter { it.matches(q) && (f == RobotFilter.ALL || it.isCritical) }
+                .map { it.toItem(t, d.requests[it.id]) },
             totalRobots = robots.size,
             search = q,
             filter = f,
             criticalCount = robots.count { it.isCritical },
             refreshing = d.refreshing,
-            staleDataError = if (hasStoredInfo) d.refreshError else null,
+            staleDataError = if (lastSync != null) d.refreshError else null,
             lastSuccessAt = lastSync,
-            operationResult = d.operationResult,
+            actionMessage = d.actionMessage,
             operatorLoading = d.operatorLoading,
             operatorMessage = d.operatorMessage
         )
@@ -136,18 +178,37 @@ class RobotViewModel(
         }
     }
 
+    /**
+     * Procesa la acción "solicitar operación". Valida de nuevo aquí (no solo en el botón):
+     * el estado pudo cambiar entre el dibujo y el toque, o la acción pudo llegar dos veces.
+     * Se ejecuta en el hilo principal, así que verificar y marcar InProgress es atómico.
+     */
     fun requestOperation(robotId: String) {
+        val robot = fleet.value.firstOrNull { it.id == robotId }
+        if (robot == null) {
+            data.update { it.copy(actionMessage = "No se envió: el robot $robotId ya no está en la flota") }
+            return
+        }
+        val inProgress = data.value.requests[robotId] == RequestState.InProgress
+        val reason = OperationRules.blockReason(robot, now(), inProgress)
+        if (reason != null) {
+            data.update { it.copy(actionMessage = "No se envió la solicitud para $robotId: $reason") }
+            return
+        }
+        data.update {
+            it.copy(requests = it.requests + (robotId to RequestState.InProgress), actionMessage = null)
+        }
         viewModelScope.launch {
-            data.update { it.copy(operationResult = "Enviando solicitud...") }
-            val text = try {
+            val result = try {
                 val reply = robotRepository.requestOperation(robotId)
-                if (reply.accepted) "Solicitud aceptada" else "Solicitud rechazada"
+                if (reply.accepted) RequestState.Accepted(reply.detail) else RequestState.Rejected(reply.detail)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                "Resultado desconocido (falla de comunicación)"
+                // Sin respuesta: el resultado es desconocido. No se reintenta automáticamente.
+                RequestState.Unknown(describe(e))
             }
-            data.update { it.copy(operationResult = text) }
+            data.update { it.copy(requests = it.requests + (robotId to result)) }
         }
     }
 
@@ -166,6 +227,13 @@ class RobotViewModel(
             data.update { it.copy(operatorLoading = false, operatorMessage = text) }
         }
     }
+
+    private fun Robot.toItem(now: Long, request: RequestState?) = RobotItem(
+        robot = this,
+        telemetryAgeSeconds = OperationRules.telemetryAgeMs(this, now) / 1000,
+        blockReason = OperationRules.blockReason(this, now, request == RequestState.InProgress),
+        request = request
+    )
 
     private fun describe(e: Exception): String = when (e) {
         is HttpException -> "Error HTTP ${e.code()}"

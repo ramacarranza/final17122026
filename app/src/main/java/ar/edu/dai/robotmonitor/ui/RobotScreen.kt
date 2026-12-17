@@ -23,6 +23,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.foundation.layout.Row
 import androidx.compose.material3.CardDefaults
+import androidx.compose.ui.graphics.Color
 import androidx.compose.material3.FilterChip
 import ar.edu.dai.robotmonitor.data.Robot
 import java.text.SimpleDateFormat
@@ -102,7 +103,9 @@ fun RobotScreen(
                 }
                 if (state.refreshing) LinearProgressIndicator(Modifier.fillMaxWidth())
                 Text(lastSyncText(state.lastSuccessAt), style = MaterialTheme.typography.bodySmall)
-                Text("Resultado: ${state.operationResult}", style = MaterialTheme.typography.bodyMedium)
+            }
+            state.actionMessage?.let { msg ->
+                item { StatusCard(title = "Solicitud no enviada", body = msg, error = true) }
             }
             state.staleDataError?.let { error ->
                 item {
@@ -141,8 +144,8 @@ fun RobotScreen(
                             else "Ningún robot coincide con la búsqueda."
                         )
                     }
-                    items(state.visibleRobots, key = { it.id }) { robot ->
-                        RobotCard(robot, onOperation = { onRequestOperation(robot.id) })
+                    items(state.visibleRobots, key = { it.robot.id }) { item ->
+                        RobotCard(item, onOperation = { onRequestOperation(item.robot.id) })
                     }
                 }
             }
@@ -171,7 +174,8 @@ private fun StatusCard(title: String, body: String, error: Boolean = false) {
 }
 
 @Composable
-private fun RobotCard(robot: Robot, onOperation: () -> Unit) {
+private fun RobotCard(item: RobotItem, onOperation: () -> Unit) {
+    val robot = item.robot
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
             Text("${robot.id} · ${robot.name}", style = MaterialTheme.typography.titleMedium)
@@ -191,11 +195,36 @@ private fun RobotCard(robot: Robot, onOperation: () -> Unit) {
                 progress = { (robot.battery / 100f).coerceIn(0f, 1f) },
                 modifier = Modifier.fillMaxWidth()
             )
-            val seconds = ((System.currentTimeMillis() - robot.updatedAt) / 1000L).coerceAtLeast(0)
-            Text("Antigüedad al renderizar: ${seconds}s", style = MaterialTheme.typography.bodySmall)
-            Button(onClick = onOperation, modifier = Modifier.fillMaxWidth()) {
+            Text("Antigüedad de telemetría: ${item.telemetryAgeSeconds} s", style = MaterialTheme.typography.bodySmall)
+            Button(onClick = onOperation, enabled = item.canRequest, modifier = Modifier.fillMaxWidth()) {
                 Text("Solicitar operación")
             }
+            // Motivo visible cuando no se permite solicitar (salvo "en curso", que se muestra abajo).
+            if (item.blockReason != null && item.request != RequestState.InProgress) {
+                Text("No disponible: ${item.blockReason}", style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error)
+            }
+            item.request?.let { RequestStatus(it) }
         }
     }
+}
+
+@Composable
+private fun RequestStatus(request: RequestState) {
+    val (title, detail, color) = when (request) {
+        RequestState.InProgress -> Triple(
+            "Solicitud en curso…", "Esperando respuesta del gateway.", MaterialTheme.colorScheme.primary)
+        is RequestState.Accepted -> Triple(
+            "Solicitud aceptada", "${request.detail}. La aceptación no confirma la ejecución física.",
+            Color(0xFF1B6E3A))
+        is RequestState.Rejected -> Triple(
+            "Solicitud rechazada", request.detail, MaterialTheme.colorScheme.error)
+        is RequestState.Unknown -> Triple(
+            "Resultado desconocido",
+            "${request.error}. No se sabe si el gateway la recibió; no se reenvía automáticamente.",
+            Color(0xFF8A5A00))
+    }
+    if (request == RequestState.InProgress) LinearProgressIndicator(Modifier.fillMaxWidth())
+    Text(title, style = MaterialTheme.typography.titleSmall, color = color)
+    Text(detail, style = MaterialTheme.typography.bodySmall)
 }
