@@ -21,7 +21,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.foundation.layout.Row
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
 import ar.edu.dai.robotmonitor.data.Robot
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -34,6 +36,7 @@ fun RobotRoute(viewModel: RobotViewModel) {
     RobotScreen(
         state = state,
         onSearchChange = viewModel::onSearchChange,
+        onFilterChange = viewModel::onFilterChange,
         onRefresh = viewModel::refresh,
         onRequestOperation = viewModel::requestOperation,
         onConsultOperator = viewModel::consultOperator
@@ -45,6 +48,7 @@ fun RobotRoute(viewModel: RobotViewModel) {
 fun RobotScreen(
     state: RobotUiState,
     onSearchChange: (String) -> Unit,
+    onFilterChange: (RobotFilter) -> Unit,
     onRefresh: () -> Unit,
     onRequestOperation: (String) -> Unit,
     onConsultOperator: () -> Unit
@@ -77,6 +81,20 @@ fun RobotScreen(
                     label = { Text("Buscar por nombre o ID") }, singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+            }
+            item {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = state.filter == RobotFilter.ALL,
+                        onClick = { onFilterChange(RobotFilter.ALL) },
+                        label = { Text("Todos (${state.totalRobots})") }
+                    )
+                    FilterChip(
+                        selected = state.filter == RobotFilter.CRITICAL,
+                        onClick = { onFilterChange(RobotFilter.CRITICAL) },
+                        label = { Text("Críticos (${state.criticalCount})") }
+                    )
+                }
             }
             item {
                 Button(onClick = onRefresh, enabled = !state.refreshing, modifier = Modifier.fillMaxWidth()) {
@@ -116,7 +134,13 @@ fun RobotScreen(
                             style = MaterialTheme.typography.titleMedium
                         )
                     }
-                    if (state.visibleRobots.isEmpty()) item { Text("Ningún robot coincide con la búsqueda.") }
+                    if (state.visibleRobots.isEmpty()) item {
+                        Text(
+                            if (state.filter == RobotFilter.CRITICAL && state.search.isBlank())
+                                "No hay robots en condición crítica."
+                            else "Ningún robot coincide con la búsqueda."
+                        )
+                    }
                     items(state.visibleRobots, key = { it.id }) { robot ->
                         RobotCard(robot, onOperation = { onRequestOperation(robot.id) })
                     }
@@ -151,6 +175,16 @@ private fun RobotCard(robot: Robot, onOperation: () -> Unit) {
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
             Text("${robot.id} · ${robot.name}", style = MaterialTheme.typography.titleMedium)
+            if (robot.isCritical) {
+                Text(
+                    "⚠ CRÍTICO: " + listOfNotNull(
+                        "estado ERROR".takeIf { robot.status == Robot.STATUS_ERROR },
+                        "batería < ${Robot.CRITICAL_BATTERY}%".takeIf { robot.battery < Robot.CRITICAL_BATTERY }
+                    ).joinToString(" y "),
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.labelLarge
+                )
+            }
             Text("Sector: ${robot.sector}")
             Text("Batería: ${robot.battery}% · Estado: ${robot.status}")
             LinearProgressIndicator(

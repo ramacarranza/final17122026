@@ -36,12 +36,17 @@ sealed interface FleetStatus {
     data object Content : FleetStatus
 }
 
+/** Filtro de la lista: todos los robots o solo los críticos. */
+enum class RobotFilter { ALL, CRITICAL }
+
 /** Estado completo que la UI dibuja. La UI no guarda estado de negocio propio. */
 data class RobotUiState(
     val fleetStatus: FleetStatus = FleetStatus.InitialLoading,
     val visibleRobots: List<Robot> = emptyList(),
     val totalRobots: Int = 0,
     val search: String = "",
+    val filter: RobotFilter = RobotFilter.ALL,
+    val criticalCount: Int = 0,
     val refreshing: Boolean = false,
     /** Error de la última consulta cuando hay información guardada que se sigue mostrando. */
     val staleDataError: String? = null,
@@ -68,13 +73,17 @@ class RobotViewModel(
 
     private val data = MutableStateFlow(ScreenData())
     private val search = savedState.getStateFlow(KEY_SEARCH, "")
+    // SavedStateHandle: el filtro sobrevive a rotación y a la recreación del proceso.
+    private val filter = savedState.getStateFlow(KEY_FILTER, RobotFilter.ALL)
 
     val uiState: StateFlow<RobotUiState> = combine(
         robotRepository.robots,          // Room: fuente de verdad
         robotRepository.lastSuccessAt,   // Room: ¿hubo alguna consulta exitosa?
         data,
-        search
-    ) { robots, lastSync, d, q ->
+        search,
+        filter
+    ) { robots, lastSync, d, q, f ->
+        // Se recalcula ante cualquier cambio de la flota (Room), la búsqueda o el filtro.
         val status = when {
             robots.isNotEmpty() -> FleetStatus.Content
             lastSync != null -> FleetStatus.EmptyConfirmed
@@ -84,9 +93,11 @@ class RobotViewModel(
         val hasStoredInfo = lastSync != null
         RobotUiState(
             fleetStatus = status,
-            visibleRobots = robots.filter { it.matches(q) },
+            visibleRobots = robots.filter { it.matches(q) && (f == RobotFilter.ALL || it.isCritical) },
             totalRobots = robots.size,
             search = q,
+            filter = f,
+            criticalCount = robots.count { it.isCritical },
             refreshing = d.refreshing,
             staleDataError = if (hasStoredInfo) d.refreshError else null,
             lastSuccessAt = lastSync,
@@ -103,6 +114,10 @@ class RobotViewModel(
 
     fun onSearchChange(text: String) {
         savedState[KEY_SEARCH] = text
+    }
+
+    fun onFilterChange(value: RobotFilter) {
+        savedState[KEY_FILTER] = value
     }
 
     fun refresh() {
@@ -164,6 +179,7 @@ class RobotViewModel(
 
     companion object {
         private const val KEY_SEARCH = "search"
+        private const val KEY_FILTER = "filter"
 
         val Factory: ViewModelProvider.Factory = viewModelFactory {
             initializer {

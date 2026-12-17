@@ -11,7 +11,15 @@ data class Robot(
     val battery: Int,
     val status: String,
     val updatedAt: Long
-)
+) {
+    /** Condición crítica: estado ERROR o batería estrictamente inferior al 20%. */
+    val isCritical: Boolean get() = status == STATUS_ERROR || battery < CRITICAL_BATTERY
+
+    companion object {
+        const val STATUS_ERROR = "ERROR"
+        const val CRITICAL_BATTERY = 20
+    }
+}
 
 fun RobotEntity.toDomain() = Robot(id, name, sector, battery, status, updatedAt)
 
