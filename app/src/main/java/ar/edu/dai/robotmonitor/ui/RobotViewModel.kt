@@ -10,8 +10,8 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import ar.edu.dai.robotmonitor.RobotApp
 import ar.edu.dai.robotmonitor.data.OperatorRepository
+import ar.edu.dai.robotmonitor.data.Robot
 import ar.edu.dai.robotmonitor.data.RobotRepository
-import ar.edu.dai.robotmonitor.remote.RobotDto
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -20,23 +20,41 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import retrofit2.HttpException
+import java.io.IOException
+import java.net.SocketTimeoutException
+
+/** Situación de la flota que la UI debe distinguir. */
+sealed interface FleetStatus {
+    /** Todavía no hay datos guardados ni confirmación; se está consultando. */
+    data object InitialLoading : FleetStatus
+    /** Una consulta exitosa devolvió una lista vacía: la flota está vacía. */
+    data object EmptyConfirmed : FleetStatus
+    /** Falló la consulta y no hay ninguna información válida guardada. */
+    data class ErrorNoData(val error: String) : FleetStatus
+    /** Hay datos guardados (puede convivir con un error de la última consulta). */
+    data object Content : FleetStatus
+}
 
 /** Estado completo que la UI dibuja. La UI no guarda estado de negocio propio. */
 data class RobotUiState(
-    val visibleRobots: List<RobotDto> = emptyList(),
+    val fleetStatus: FleetStatus = FleetStatus.InitialLoading,
+    val visibleRobots: List<Robot> = emptyList(),
+    val totalRobots: Int = 0,
     val search: String = "",
-    val loading: Boolean = false,
-    val message: String = "Sin información",
+    val refreshing: Boolean = false,
+    /** Error de la última consulta cuando hay información guardada que se sigue mostrando. */
+    val staleDataError: String? = null,
+    val lastSuccessAt: Long? = null,
     val operationResult: String = "Sin solicitudes",
     val operatorLoading: Boolean = false,
     val operatorMessage: String = "Sin consulta"
 )
 
-/** Estado interno mutable; la búsqueda vive aparte en SavedStateHandle. */
+/** Estado transitorio en memoria (no persistido). */
 private data class ScreenData(
-    val robots: List<RobotDto> = emptyList(),
-    val loading: Boolean = false,
-    val message: String = "Sin información",
+    val refreshing: Boolean = false,
+    val refreshError: String? = null,
     val operationResult: String = "Sin solicitudes",
     val operatorLoading: Boolean = false,
     val operatorMessage: String = "Sin consulta"
@@ -51,12 +69,27 @@ class RobotViewModel(
     private val data = MutableStateFlow(ScreenData())
     private val search = savedState.getStateFlow(KEY_SEARCH, "")
 
-    val uiState: StateFlow<RobotUiState> = combine(data, search) { d, q ->
+    val uiState: StateFlow<RobotUiState> = combine(
+        robotRepository.robots,          // Room: fuente de verdad
+        robotRepository.lastSuccessAt,   // Room: ¿hubo alguna consulta exitosa?
+        data,
+        search
+    ) { robots, lastSync, d, q ->
+        val status = when {
+            robots.isNotEmpty() -> FleetStatus.Content
+            lastSync != null -> FleetStatus.EmptyConfirmed
+            d.refreshError != null && !d.refreshing -> FleetStatus.ErrorNoData(d.refreshError)
+            else -> FleetStatus.InitialLoading
+        }
+        val hasStoredInfo = lastSync != null
         RobotUiState(
-            visibleRobots = d.robots.filter { it.matches(q) },
+            fleetStatus = status,
+            visibleRobots = robots.filter { it.matches(q) },
+            totalRobots = robots.size,
             search = q,
-            loading = d.loading,
-            message = d.message,
+            refreshing = d.refreshing,
+            staleDataError = if (hasStoredInfo) d.refreshError else null,
+            lastSuccessAt = lastSync,
             operationResult = d.operationResult,
             operatorLoading = d.operatorLoading,
             operatorMessage = d.operatorMessage
@@ -73,18 +106,17 @@ class RobotViewModel(
     }
 
     fun refresh() {
-        if (data.value.loading) return
-        data.update { it.copy(loading = true) }
+        if (data.value.refreshing) return
+        data.update { it.copy(refreshing = true, refreshError = null) }
         viewModelScope.launch {
             try {
-                val robots = robotRepository.fetchRobots()
-                data.update { it.copy(robots = robots, message = "Consulta finalizada") }
+                robotRepository.refresh()
+                data.update { it.copy(refreshing = false, refreshError = null) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                data.update { it.copy(message = "Error al consultar la flota") }
-            } finally {
-                data.update { it.copy(loading = false) }
+                // Room no se toca: la última información válida se conserva.
+                data.update { it.copy(refreshing = false, refreshError = describe(e)) }
             }
         }
     }
@@ -120,7 +152,14 @@ class RobotViewModel(
         }
     }
 
-    private fun RobotDto.matches(query: String): Boolean =
+    private fun describe(e: Exception): String = when (e) {
+        is HttpException -> "Error HTTP ${e.code()}"
+        is SocketTimeoutException -> "Tiempo de espera agotado"
+        is IOException -> "Falla de comunicación"
+        else -> "Respuesta inválida"
+    }
+
+    private fun Robot.matches(query: String): Boolean =
         query.isBlank() || name.contains(query, ignoreCase = true) || id.contains(query, ignoreCase = true)
 
     companion object {

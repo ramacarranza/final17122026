@@ -10,9 +10,9 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.Transaction
 import kotlinx.coroutines.flow.Flow
 
-// Infraestructura disponible, todavía no integrada en la aplicación inicial.
 @Entity(tableName = "robots")
 data class RobotEntity(
     @PrimaryKey val id: String,
@@ -23,19 +23,48 @@ data class RobotEntity(
     val updatedAt: Long
 )
 
+/**
+ * Marca persistida de la última consulta exitosa (fila única, id = 0).
+ * Permite distinguir "flota vacía confirmada" de "nunca se obtuvo información",
+ * incluso después de la muerte del proceso.
+ */
+@Entity(tableName = "sync_meta")
+data class SyncMetaEntity(
+    @PrimaryKey val id: Int = 0,
+    val lastSuccessAt: Long
+)
+
 @Dao
-interface RobotDao {
+abstract class RobotDao {
     @Query("SELECT * FROM robots ORDER BY id")
-    fun observarTodos(): Flow<List<RobotEntity>>
+    abstract fun observarTodos(): Flow<List<RobotEntity>>
+
+    @Query("SELECT lastSuccessAt FROM sync_meta WHERE id = 0")
+    abstract fun observarUltimaSync(): Flow<Long?>
 
     @Query("DELETE FROM robots")
-    suspend fun eliminarTodos()
+    protected abstract suspend fun eliminarTodos()
 
     @Insert(onConflict = OnConflictStrategy.ABORT)
-    suspend fun insertarTodos(robots: List<RobotEntity>)
+    protected abstract suspend fun insertarTodos(robots: List<RobotEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    protected abstract suspend fun guardarMeta(meta: SyncMetaEntity)
+
+    /**
+     * Reemplazo atómico de la flota: borrar + insertar + marcar sync en una sola transacción.
+     * Si algo falla (por ejemplo, IDs duplicados), se revierte todo y se conservan los datos previos.
+     * Una lista vacía válida deja la flota vacía.
+     */
+    @Transaction
+    open suspend fun reemplazarFlota(robots: List<RobotEntity>, syncAt: Long) {
+        eliminarTodos()
+        insertarTodos(robots)
+        guardarMeta(SyncMetaEntity(lastSuccessAt = syncAt))
+    }
 }
 
-@Database(entities = [RobotEntity::class], version = 1, exportSchema = false)
+@Database(entities = [RobotEntity::class, SyncMetaEntity::class], version = 1, exportSchema = false)
 abstract class RobotDatabase : RoomDatabase() {
     abstract fun robotDao(): RobotDao
 

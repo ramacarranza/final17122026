@@ -21,7 +21,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import ar.edu.dai.robotmonitor.remote.RobotDto
+import androidx.compose.material3.CardDefaults
+import ar.edu.dai.robotmonitor.data.Robot
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /** Punto de entrada con ViewModel: recolecta el estado respetando el ciclo de vida. */
 @Composable
@@ -75,23 +79,75 @@ fun RobotScreen(
                 )
             }
             item {
-                Button(onClick = onRefresh, enabled = !state.loading, modifier = Modifier.fillMaxWidth()) {
+                Button(onClick = onRefresh, enabled = !state.refreshing, modifier = Modifier.fillMaxWidth()) {
                     Text("Actualizar")
                 }
-                if (state.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-                Text(state.message, style = MaterialTheme.typography.bodyMedium)
+                if (state.refreshing) LinearProgressIndicator(Modifier.fillMaxWidth())
+                Text(lastSyncText(state.lastSuccessAt), style = MaterialTheme.typography.bodySmall)
                 Text("Resultado: ${state.operationResult}", style = MaterialTheme.typography.bodyMedium)
             }
-            item { Text("Robots: ${state.visibleRobots.size}", style = MaterialTheme.typography.titleMedium) }
-            items(state.visibleRobots, key = { it.id }) { robot ->
-                RobotCard(robot, onOperation = { onRequestOperation(robot.id) })
+            state.staleDataError?.let { error ->
+                item {
+                    StatusCard(
+                        title = "No se pudo actualizar: $error",
+                        body = "Se muestra la última información válida guardada.",
+                        error = true
+                    )
+                }
+            }
+            when (val status = state.fleetStatus) {
+                FleetStatus.InitialLoading -> item {
+                    StatusCard("Cargando flota…", "Consultando por primera vez.")
+                }
+                FleetStatus.EmptyConfirmed -> item {
+                    StatusCard("Flota vacía", "La última consulta exitosa confirmó que no hay robots.")
+                }
+                is FleetStatus.ErrorNoData -> item {
+                    StatusCard(
+                        "Error: ${status.error}",
+                        "No hay información guardada. Probá con Actualizar.",
+                        error = true
+                    )
+                }
+                FleetStatus.Content -> {
+                    item {
+                        Text(
+                            "Robots: ${state.visibleRobots.size} de ${state.totalRobots}",
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                    }
+                    if (state.visibleRobots.isEmpty()) item { Text("Ningún robot coincide con la búsqueda.") }
+                    items(state.visibleRobots, key = { it.id }) { robot ->
+                        RobotCard(robot, onOperation = { onRequestOperation(robot.id) })
+                    }
+                }
             }
         }
     }
 }
 
+private val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
+
+private fun lastSyncText(lastSuccessAt: Long?): String =
+    if (lastSuccessAt == null) "Sin consultas exitosas"
+    else "Última actualización exitosa: ${timeFormat.format(Date(lastSuccessAt))}"
+
 @Composable
-private fun RobotCard(robot: RobotDto, onOperation: () -> Unit) {
+private fun StatusCard(title: String, body: String, error: Boolean = false) {
+    val colors = if (error) CardDefaults.cardColors(
+        containerColor = MaterialTheme.colorScheme.errorContainer,
+        contentColor = MaterialTheme.colorScheme.onErrorContainer
+    ) else CardDefaults.cardColors()
+    Card(Modifier.fillMaxWidth(), colors = colors) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(title, style = MaterialTheme.typography.titleSmall)
+            Text(body, style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+@Composable
+private fun RobotCard(robot: Robot, onOperation: () -> Unit) {
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
             Text("${robot.id} · ${robot.name}", style = MaterialTheme.typography.titleMedium)
