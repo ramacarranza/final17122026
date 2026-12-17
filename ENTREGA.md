@@ -91,6 +91,32 @@ Pruebas adicionales:
 - **Rotación:** se conservan el filtro, la búsqueda y la solicitud en curso, y no se repite el GET inicial.
 - **Doble toque** en Solicitar: el log `RobotMock` muestra un solo POST.
 
+## Evidencia (capturas del emulador)
+
+Capturas tomadas en el emulador con el build Debug, cargando cada escenario con el mismo mecanismo que `cambiar-mock.ps1`. Están en [`docs/capturas/`](docs/capturas/).
+
+| # | Punto | Escenario | Captura |
+|---|---|---|---|
+| 01 | 2 | Instalación limpia + `HTTP_ERROR`: error sin datos | [01-error-sin-datos](docs/capturas/01-error-sin-datos.png) |
+| 02 | 2 | `NORMAL`: flota desde Room y hora de la última actualización | [02-flota-normal](docs/capturas/02-flota-normal.png) |
+| 03 | 2 | `TIMEOUT` después de `NORMAL`: error con datos guardados | [03-error-con-datos-guardados](docs/capturas/03-error-con-datos-guardados.png) |
+| 04 | 2 | App cerrada y reabierta con `HTTP_ERROR`: los datos persisten | [04-reapertura-tras-muerte-del-proceso](docs/capturas/04-reapertura-tras-muerte-del-proceso.png) |
+| 05 | 2 | `EMPTY`: flota vacía confirmada | [05-flota-vacia-confirmada](docs/capturas/05-flota-vacia-confirmada.png) |
+| 06 | 3 | `NORMAL` con el filtro Críticos: R02 (15 %) y R03 (ERROR) | [06-filtro-criticos-normal](docs/capturas/06-filtro-criticos-normal.png) |
+| 07 | 3 | `LOW_BATTERY` sin tocar el filtro: entra R01 (10 %) | [07-filtro-criticos-reacciona-a-datos-nuevos](docs/capturas/07-filtro-criticos-reacciona-a-datos-nuevos.png) |
+| 08 | 3 | `THRESHOLD`: R02 con 20 % deja de ser crítico | [08-filtro-criticos-umbral-20](docs/capturas/08-filtro-criticos-umbral-20.png) |
+| 09 | 4 | Bloqueo por batería (R02, 15 %) | [09-bloqueo-bateria-baja](docs/capturas/09-bloqueo-bateria-baja.png) |
+| 10 | 4 | Bloqueo por estado ERROR (R03) | [10-bloqueo-estado-error](docs/capturas/10-bloqueo-estado-error.png) |
+| 11 | 4 | `STALE`: bloqueo por telemetría de más de 30 s | [11-bloqueo-telemetria-desactualizada](docs/capturas/11-bloqueo-telemetria-desactualizada.png) |
+| 12 | 4 | `WORKING`: bloqueo porque no está IDLE | [12-bloqueo-estado-working](docs/capturas/12-bloqueo-estado-working.png) |
+| 13 | 4 | `THRESHOLD`: R02 con 20 % se puede solicitar | [13-habilitado-bateria-20](docs/capturas/13-habilitado-bateria-20.png) |
+| 14 | 4 | Solicitud en curso: botón deshabilitado | [14-solicitud-en-curso](docs/capturas/14-solicitud-en-curso.png) |
+| 15 | 4 | Aceptada (aclara que no confirma ejecución física) | [15-solicitud-aceptada](docs/capturas/15-solicitud-aceptada.png) |
+| 16 | 4 | Rechazada explícitamente | [16-solicitud-rechazada](docs/capturas/16-solicitud-rechazada.png) |
+| 17 | 4 | Timeout de operación: resultado desconocido | [17-resultado-desconocido](docs/capturas/17-resultado-desconocido.png) |
+| 18 | 4 | Después de Actualizar, el desconocido sigue igual: no se reenvía | [18-desconocido-no-se-reenvia-al-actualizar](docs/capturas/18-desconocido-no-se-reenvia-al-actualizar.png) |
+| 19 | 1 | Consulta de operador desde el mock local | [19-operador-mock](docs/capturas/19-operador-mock.png) |
+
 ## Limitaciones declaradas
 
 - Las solicitudes operativas no se persisten si se muere el proceso. La consigna no lo exige.
